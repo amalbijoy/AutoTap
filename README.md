@@ -64,7 +64,7 @@ python AutoTap.py --delay 0.05 --button right
 
 ## Notes
 
-The click loop enforces a minimum delay when the delay option is used. Very high click rates can still place significant load on the input system or target application.
+Both rate options require positive, finite numbers. AutoTap enforces a minimum interval of 1 ms. Runtime and average CPS exclude paused and stopped time. Very high click rates can still place significant load on the input system or target application.
 
 `pynput` also depends on the host operating system's input permissions and desktop environment, so behavior can vary by platform.
 
@@ -72,7 +72,7 @@ This tool is intended for personal automation, testing, and other permitted use.
 
 ## Development
 
-A GitHub Actions workflow provides a basic Python compile check. There is not currently a comprehensive automated GUI/input test suite.
+Run `python -m unittest discover -s tests -v` to check the hotkeys, timing and rate validation. The tests use a simulated mouse and keyboard. GitHub Actions runs them without a desktop.
 
 ## License
 

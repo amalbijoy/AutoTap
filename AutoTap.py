@@ -5,19 +5,30 @@ AutoTap v1.0
 A feature-rich auto-clicker with customizable settings and improved user interface.
 """
 
+import math
 import time
 import threading
 import argparse
 import sys
 from typing import Optional
-from pynput.mouse import Button, Controller as MouseController
-from pynput.keyboard import Listener, KeyCode, Key
+
+try:
+    from pynput.mouse import Button, Controller as MouseController
+    from pynput.keyboard import Listener, KeyCode, Key
+    PYNPUT_IMPORT_ERROR: Optional[ImportError] = None
+except ImportError as exc:
+    Button = None
+    MouseController = None
+    Listener = None
+    KeyCode = None
+    Key = None
+    PYNPUT_IMPORT_ERROR = exc
 
 
 class AutoClicker:
     """Auto-Clicker with customizable settings and better error handling."""
 
-    def __init__(self, delay: float = 0.1, button: Button = Button.left, 
+    def __init__(self, delay: float = 0.1, button=None,
                  clicks_per_second: Optional[float] = None):
         """
         Initialize the Auto-Clicker.
@@ -27,19 +38,27 @@ class AutoClicker:
             button: Mouse button to click (left, right, middle)
             clicks_per_second: Alternative way to set click rate
         """
-        self.mouse = MouseController()
+        if PYNPUT_IMPORT_ERROR is not None:
+            raise ImportError("pynput is required to run AutoTap") from PYNPUT_IMPORT_ERROR
 
-        # Calculate delay from CPS if provided
-        if clicks_per_second:
-            self.delay = 1.0 / clicks_per_second
+        # Validate and compute delay consistently with lower bound clamp
+        if clicks_per_second is not None:
+            if not math.isfinite(clicks_per_second) or clicks_per_second <= 0:
+                raise ValueError("clicks_per_second (--cps) must be greater than 0")
+            self.delay = max(0.001, 1.0 / clicks_per_second)
         else:
+            if not math.isfinite(delay) or delay <= 0:
+                raise ValueError("delay (--delay) must be greater than 0")
             self.delay = max(0.001, delay)  # Minimum delay to prevent system overload
 
-        self.button = button
+        self.mouse = MouseController()
+        self.button = Button.left if button is None else button
         self.running = False
+        self.paused = False
         self.program_running = True
         self.click_count = 0
-        self.start_time = None
+        self.start_time: Optional[float] = None
+        self.elapsed_time = 0.0
 
         # Configurable hotkeys
         self.toggle_key = KeyCode(char='1')
@@ -50,6 +69,7 @@ class AutoClicker:
         # Threading
         self.click_thread = None
         self.lock = threading.Lock()
+        self.shutdown = threading.Event()
 
         self._print_banner()
         self._print_instructions()
@@ -85,83 +105,128 @@ class AutoClicker:
         """
         print(instructions)
 
+    def _ensure_click_thread(self):
+        if self.click_thread is None or not self.click_thread.is_alive():
+            self.click_thread = threading.Thread(target=self._click_loop, daemon=True)
+            self.click_thread.start()
+
     def start_clicking(self):
         """Start the auto-clicking process."""
         with self.lock:
-            if not self.running:
+            if self.program_running and not self.running:
                 self.running = True
-                self.start_time = time.time()
+                self.paused = False
+                self.start_time = time.monotonic()
                 print("# Auto-Clicker STARTED!")
-
-                if self.click_thread is None or not self.click_thread.is_alive():
-                    self.click_thread = threading.Thread(target=self._click_loop, daemon=True)
-                    self.click_thread.start()
+                self._ensure_click_thread()
 
     def stop_clicking(self):
         """Stop the auto-clicking process."""
         with self.lock:
-            if self.running:
+            if self.running or self.paused:
+                if self.running and self.start_time is not None:
+                    self.elapsed_time += time.monotonic() - self.start_time
+                self.start_time = None
                 self.running = False
+                self.paused = False
                 print("# Auto-Clicker STOPPED.")
+
+    def pause_clicking(self):
+        """Pause or resume the auto-clicking process."""
+        with self.lock:
+            if self.running:
+                if self.start_time is not None:
+                    self.elapsed_time += time.monotonic() - self.start_time
+                    self.start_time = None
+                self.running = False
+                self.paused = True
+                print("# Auto-Clicker PAUSED - Press '2' to resume.")
+            elif self.paused:
+                self.running = True
+                self.paused = False
+                self.start_time = time.monotonic()
+                print("# Auto-Clicker RESUMED!")
+                self._ensure_click_thread()
+            else:
+                print("# Not running - Press '1' to start clicking first.")
 
     def toggle_clicking(self):
         """Toggle the clicking state."""
-        if self.running:
+        with self.lock:
+            active = self.running or self.paused
+        if active:
             self.stop_clicking()
         else:
             self.start_clicking()
 
     def show_statistics(self):
         """Display clicking statistics."""
-        if self.start_time and self.click_count > 0:
-            elapsed = time.time() - self.start_time
-            cps = self.click_count / elapsed if elapsed > 0 else 0
+        with self.lock:
+            elapsed = self.elapsed_time
+            if self.running and self.start_time is not None:
+                elapsed += time.monotonic() - self.start_time
+            clicks = self.click_count
+            if self.running:
+                status = "Running"
+            elif self.paused:
+                status = "Paused"
+            else:
+                status = "Stopped"
+
+        if clicks > 0 or elapsed > 0:
+            cps = clicks / elapsed if elapsed > 0 else 0
             print(f"""
 # Statistics:
-   • Total Clicks: {self.click_count:,}
+   • Total Clicks: {clicks:,}
    • Runtime: {elapsed:.1f}s
    • Average CPS: {cps:.1f}
-   • Status: {'Running' if self.running else 'Stopped'}
+   • Status: {status}
             """)
         else:
             print("# No statistics available - Start clicking first!")
 
     def _click_loop(self):
         """Main clicking loop running in separate thread."""
-        while self.program_running:
-            if self.running:
+        while True:
+            with self.lock:
+                if not self.program_running:
+                    break
+                should_click = self.running
+
+            if should_click:
                 try:
                     self.mouse.click(self.button)
-                    self.click_count += 1
-                
-                    # Removed progress printing to prevent CLI pausing.
-                    # Progress can be checked using the '3' key for statistics.
-                    
-                    time.sleep(self.delay)
+                    with self.lock:
+                        self.click_count += 1
+
+                    self.shutdown.wait(self.delay)
                 except Exception as e:
                     print(f"# Error during clicking: {e}")
                     self.stop_clicking()
                     break
             else:
-                time.sleep(0.01)  # Small delay when not clicking
+                self.shutdown.wait(0.01)  # Small delay when not clicking
+
+    @staticmethod
+    def _matches_key(pressed_key, target_key) -> bool:
+        if pressed_key == target_key:
+            return True
+        pressed_char = getattr(pressed_key, 'char', None)
+        target_char = getattr(target_key, 'char', None)
+        return pressed_char is not None and pressed_char == target_char
 
     def on_key_press(self, key):
-        """Handle keyboard input."""
+        """Handle keyboard input using configured hotkeys."""
         try:
-            if hasattr(key, 'char') and key.char:
-                if key.char == '1':
-                    self.toggle_clicking()
-                elif key.char == '2':
-                    if self.running:
-                        self.stop_clicking()
-                        print("# Paused - Press '1' to resume.")
-                    else:
-                        print("[1] Use '1' to start/resume clicking.")
-                elif key.char == '3':
-                    self.show_statistics()
-                elif key.char == '0':
-                    self.exit_program()
-                    return False
+            if self._matches_key(key, self.toggle_key):
+                self.toggle_clicking()
+            elif self._matches_key(key, self.pause_key):
+                self.pause_clicking()
+            elif self._matches_key(key, self.stats_key):
+                self.show_statistics()
+            elif self._matches_key(key, self.stop_key):
+                self.exit_program()
+                return False
             elif key == Key.esc:
                 print("# Emergency stop!")
                 self.exit_program()
@@ -172,8 +237,14 @@ class AutoClicker:
     def exit_program(self):
         """Gracefully exit the program."""
         print("\n# Shutting down Auto-Clicker...")
-        self.running = False
-        self.program_running = False
+        with self.lock:
+            if self.running and self.start_time is not None:
+                self.elapsed_time += time.monotonic() - self.start_time
+                self.start_time = None
+            self.running = False
+            self.paused = False
+            self.program_running = False
+            self.shutdown.set()
         self.show_statistics()
         print("# Exiting...")
 
@@ -189,10 +260,13 @@ class AutoClicker:
         except Exception as e:
             print(f"# Unexpected error: {e}")
         finally:
-            self.program_running = False
+            with self.lock:
+                self.running = False
+                self.program_running = False
+                self.shutdown.set()
 
 
-def parse_arguments():
+def parse_arguments(argv=None):
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(description='AutoTap v1.0')
     parser.add_argument('--delay', '-d', type=float, default=0.1,
@@ -201,21 +275,29 @@ def parse_arguments():
                        help='Clicks per second (overrides delay)')
     parser.add_argument('--button', '-b', choices=['left', 'right', 'middle'],
                        default='left', help='Mouse button to click (default: left)')
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.cps is not None and (not math.isfinite(args.cps) or args.cps <= 0):
+        parser.error("--cps must be greater than 0")
+    if not math.isfinite(args.delay) or args.delay <= 0:
+        parser.error("--delay must be greater than 0")
+    return args
 
 
 def main():
     """Main entry point."""
     args = parse_arguments()
 
-    # Convert button string to Button enum
-    button_map = {
-        'left': Button.left,
-        'right': Button.right,
-        'middle': Button.middle
-    }
-
     try:
+        if PYNPUT_IMPORT_ERROR is not None:
+            raise ImportError(f"pynput is unavailable: {PYNPUT_IMPORT_ERROR}") from PYNPUT_IMPORT_ERROR
+
+        # Convert button string to Button enum
+        button_map = {
+            'left': Button.left,
+            'right': Button.right,
+            'middle': Button.middle
+        }
+
         clicker = AutoClicker(
             delay=args.delay,
             button=button_map[args.button],
@@ -226,7 +308,7 @@ def main():
         print("\n# Program interrupted by user.")
     except ImportError as e:
         print(f"# Missing dependency: {e}")
-        print("# Install required packages: pip install pynput")
+        print("# Check your desktop input permissions and install pynput with pip.")
         sys.exit(1)
     except Exception as e:
         print(f"# Fatal error: {e}")
