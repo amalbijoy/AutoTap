@@ -64,7 +64,7 @@ python AutoTap.py --delay 0.05 --button right
 
 ## Notes
 
-Both rate options require positive, finite numbers. AutoTap enforces a minimum interval of 1 ms. Runtime and average CPS exclude paused and stopped time. Very high click rates can still place significant load on the input system or target application.
+Both rate options require positive, finite numbers, and the resulting click interval must fit within the platform wait timeout (`threading.TIMEOUT_MAX`). AutoTap enforces a minimum interval of 1 ms. Runtime and average CPS exclude paused and stopped time. Very high click rates can still place significant load on the input system or target application.
 
 `pynput` also depends on the host operating system's input permissions and desktop environment, so behavior can vary by platform.
 
