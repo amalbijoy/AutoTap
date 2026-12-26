@@ -313,11 +313,11 @@ class AutoClicker:
         self.show_statistics()
         print("# Exiting...")
 
-    def run(self):
-        """Start the keyboard listener and main program loop."""
+    def run(self) -> int:
+        """Run the listener and return a process exit status after cleanup."""
         with self.lock:
             if not self.program_running:
-                return
+                return 0
         print("# Auto-Clicker is ready! Press hotkeys to control.")
 
         try:
@@ -333,9 +333,11 @@ class AutoClicker:
             self.exit_program()
         except Exception as e:
             print(f"# Unexpected error: {e}")
+            return 1
         finally:
             _, thread, _ = self._begin_shutdown(clear_listener=True)
             self._stop_listener_and_join_thread(None, thread)
+        return 0
 
 
 def parse_arguments(argv=None):
@@ -377,7 +379,9 @@ def main():
             button=button_map[args.button],
             clicks_per_second=args.cps
         )
-        clicker.run()
+        status = clicker.run()
+        if status:
+            sys.exit(status)
     except KeyboardInterrupt:
         print("\n# Program interrupted by user.")
     except ImportError as e:
