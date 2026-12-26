@@ -51,6 +51,18 @@ def _resolve_delay(delay: float, clicks_per_second: Optional[float]) -> float:
     return max(MIN_DELAY, validated_delay)
 
 
+class _ShutdownEvent(threading.Event):
+    """Wake the worker on shutdown, even when set directly by a caller."""
+
+    def __init__(self, wake):
+        super().__init__()
+        self._wake = wake
+
+    def set(self):
+        super().set()
+        self._wake.set()
+
+
 class AutoClicker:
     """Auto-Clicker with customizable settings and better error handling."""
 
@@ -89,7 +101,8 @@ class AutoClicker:
         self.click_thread = None
         self._listener = None
         self.lock = threading.Lock()
-        self.shutdown = threading.Event()
+        self._wake = threading.Event()
+        self.shutdown = _ShutdownEvent(self._wake)
 
         self._print_banner()
         self._print_instructions()
@@ -126,6 +139,7 @@ class AutoClicker:
         print(instructions)
 
     def _ensure_click_thread(self):
+        self._wake.set()
         if self.click_thread is None or not self.click_thread.is_alive():
             self.click_thread = threading.Thread(target=self._click_loop, daemon=True)
             self.click_thread.start()
@@ -145,6 +159,7 @@ class AutoClicker:
             self.start_time = None
             self.running = False
             self.paused = False
+            self._wake.set()
             print("# Auto-Clicker STOPPED.")
 
     def start_clicking(self):
@@ -168,6 +183,7 @@ class AutoClicker:
                     self.start_time = None
                 self.running = False
                 self.paused = True
+                self._wake.set()
                 print("# Auto-Clicker PAUSED - Press '2' to resume.")
             elif self.paused:
                 self.running = True
@@ -216,6 +232,9 @@ class AutoClicker:
         """Main clicking loop running in separate thread."""
         while True:
             with self.lock:
+                # Consume the change and read the new state together. A change
+                # during a click remains signalled for the upcoming wait.
+                self._wake.clear()
                 if not self.program_running or self.shutdown.is_set():
                     break
                 should_click = self.running
@@ -226,13 +245,13 @@ class AutoClicker:
                     with self.lock:
                         self.click_count += 1
 
-                    self.shutdown.wait(self.delay)
+                    self._wake.wait(self.delay)
                 except Exception as e:
                     print(f"# Error during clicking: {e}")
                     self.stop_clicking()
                     break
             else:
-                self.shutdown.wait(0.01)  # Small delay when not clicking
+                self._wake.wait()
 
     @staticmethod
     def _matches_key(pressed_key, target_key) -> bool:
