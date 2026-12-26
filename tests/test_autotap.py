@@ -220,7 +220,7 @@ class AutoTapTests(unittest.TestCase):
                 return None
 
         with patch.object(app, "Listener", FailingListener):
-            clicker.run()
+            self.assertEqual(clicker.run(), 1)
 
         self.assertFalse(clicker.running)
         self.assertFalse(clicker.paused)
@@ -229,6 +229,19 @@ class AutoTapTests(unittest.TestCase):
         self.assertTrue(clicker.shutdown.is_set())
         self.assertFalse(clicker.click_thread.is_alive())
         self.assertIn("# Unexpected error: boom", self.out.getvalue())
+
+    def test_listener_startup_failure_exits_nonzero(self):
+        buttons = SimpleNamespace(left=app.Button.left, right=None, middle=None)
+        with patch.object(app, "Button", buttons), patch.object(app.sys, "argv", ["AutoTap"]), \
+                patch.object(app, "Listener", side_effect=RuntimeError("listener unavailable")), \
+                self.assertRaises(SystemExit) as exit_status:
+            app.main()
+        self.assertEqual(exit_status.exception.code, 1)
+        self.assertIn("listener unavailable", self.out.getvalue())
+
+    def test_listener_interrupt_is_a_clean_exit(self):
+        with patch.object(app, "Listener", side_effect=KeyboardInterrupt):
+            self.assertEqual(app.AutoClicker().run(), 0)
 
     def test_run_skips_listener_if_already_exited(self):
         clicker = app.AutoClicker()
