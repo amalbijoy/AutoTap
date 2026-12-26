@@ -114,6 +114,32 @@ class AutoTapTests(unittest.TestCase):
             self.assertFalse(clicker.paused)
             self.assertEqual(acquisitions, 1)
 
+    def test_restarting_or_resuming_interrupts_the_previous_click_delay(self):
+        for pause in (False, True):
+            with self.subTest(pause=pause):
+                clicker = app.AutoClicker(delay=60)
+                clicked = threading.Event()
+                clicker.mouse = SimpleNamespace(click=lambda button: clicked.set())
+                try:
+                    clicker.start_clicking()
+                    self.assertTrue(clicked.wait(2))
+                    worker = clicker.click_thread
+                    if pause:
+                        clicker.pause_clicking()
+                    else:
+                        clicker.stop_clicking()
+                    clicked.clear()
+                    if pause:
+                        clicker.pause_clicking()
+                    else:
+                        clicker.start_clicking()
+                    self.assertTrue(clicked.wait(1), "Still waiting on the previous interval")
+                    self.assertIs(clicker.click_thread, worker)
+                finally:
+                    clicker.exit_program()
+                self.assertEqual(clicker.click_count, 2)
+                self.assertFalse(worker.is_alive())
+
     def test_escape_wakes_the_worker_without_a_real_mouse(self):
         clicker = app.AutoClicker(delay=60)
         clicked = app.threading.Event()
