@@ -140,6 +140,62 @@ class AutoTapTests(unittest.TestCase):
                 self.assertEqual(clicker.click_count, 2)
                 self.assertFalse(worker.is_alive())
 
+    def test_delayed_failure_cannot_stop_a_restart_or_resume(self):
+        for pause in (False, True):
+            with self.subTest(pause=pause):
+                clicker = app.AutoClicker(delay=60)
+                started, release, clicked = (threading.Event() for _ in range(3))
+
+                def click(button):
+                    if not started.is_set():
+                        started.set()
+                        release.wait(5)
+                        raise RuntimeError("previous session")
+                    clicked.set()
+
+                clicker.mouse = SimpleNamespace(click=click)
+                try:
+                    clicker.start_clicking()
+                    self.assertTrue(started.wait(2))
+                    if pause:
+                        clicker.pause_clicking()
+                        clicker.pause_clicking()
+                    else:
+                        clicker.stop_clicking()
+                        clicker.start_clicking()
+                    release.set()
+                    self.assertTrue(clicked.wait(1))
+                    self.assertTrue(clicker.running)
+                finally:
+                    release.set()
+                    clicker.exit_program()
+                self.assertEqual(clicker.click_count, 1)
+
+    def test_current_click_failure_stops_and_allows_restart(self):
+        clicker = app.AutoClicker(delay=60)
+        stopped, clicked = threading.Event(), threading.Event()
+        original = clicker._stop_clicking_locked
+
+        def stop():
+            original()
+            stopped.set()
+
+        def fail(button):
+            raise RuntimeError("mouse unavailable")
+
+        clicker.mouse = SimpleNamespace(click=fail)
+        try:
+            with patch.object(clicker, "_stop_clicking_locked", stop):
+                clicker.start_clicking()
+                self.assertTrue(stopped.wait(2))
+                self.assertFalse(clicker.running)
+                self.assertIn("mouse unavailable", self.out.getvalue())
+                clicker.mouse.click = lambda button: clicked.set()
+                clicker.start_clicking()
+                self.assertTrue(clicked.wait(1))
+        finally:
+            clicker.exit_program()
+
     def test_escape_wakes_the_worker_without_a_real_mouse(self):
         clicker = app.AutoClicker(delay=60)
         clicked = app.threading.Event()

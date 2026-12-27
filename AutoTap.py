@@ -99,6 +99,7 @@ class AutoClicker:
 
         # Threading
         self.click_thread = None
+        self._session = 0
         self._listener = None
         self.lock = threading.Lock()
         self._wake = threading.Event()
@@ -139,6 +140,9 @@ class AutoClicker:
         print(instructions)
 
     def _ensure_click_thread(self):
+        # Called under the state lock for each start or resume. A click
+        # from the previous session may still be inside the mouse driver.
+        self._session += 1
         self._wake.set()
         if self.click_thread is None or not self.click_thread.is_alive():
             self.click_thread = threading.Thread(target=self._click_loop, daemon=True)
@@ -238,6 +242,7 @@ class AutoClicker:
                 if not self.program_running or self.shutdown.is_set():
                     break
                 should_click = self.running
+                session = self._session
 
             if should_click:
                 try:
@@ -247,9 +252,13 @@ class AutoClicker:
 
                     self._wake.wait(self.delay)
                 except Exception as e:
-                    print(f"# Error during clicking: {e}")
-                    self.stop_clicking()
-                    break
+                    with self.lock:
+                        if self.running and session == self._session:
+                            print(f"# Error during clicking: {e}")
+                            self._stop_clicking_locked()
+                    # Recheck state in this worker. A concurrent restart may
+                    # already have observed it alive and reused it.
+                    continue
             else:
                 self._wake.wait()
 
